@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,11 +31,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
@@ -282,12 +285,20 @@ private fun FirmwareInspectorCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Memory,
+                        imageVector = if (firmwareInfo?.apkMetadata != null) {
+                            Icons.Default.Android
+                        } else {
+                            Icons.Default.Memory
+                        },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = ".bin Firmware Inspector",
+                        text = if (firmwareInfo?.apkMetadata != null) {
+                            "APK & Package Inspector"
+                        } else {
+                            ".bin / .apk Inspector"
+                        },
                         style = MaterialTheme.typography.titleLarge
                     )
                 }
@@ -420,6 +431,50 @@ private fun FirmwareInspectorCard(
                         value = firmwareInfo.md5,
                         onCopy = { onCopyHash("MD5", firmwareInfo.md5) }
                     )
+
+                    val apkMeta = firmwareInfo.apkMetadata
+                    if (apkMeta != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "APK ARCHIVE DETAILS",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "${apkMeta.appLabel} (${apkMeta.packageName})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "Version ${apkMeta.versionName} (${apkMeta.versionCode}) · Min SDK ${apkMeta.minSdk ?: "?"} · Target SDK ${apkMeta.targetSdk}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                val permSummary = if (apkMeta.requestedPermissions.isEmpty()) {
+                                    "Permissions: None requested"
+                                } else {
+                                    "Permissions (${apkMeta.requestedPermissions.size}): " +
+                                        apkMeta.requestedPermissions.take(4)
+                                            .joinToString(", ") { it.substringAfterLast('.') } +
+                                        if (apkMeta.requestedPermissions.size > 4) "…" else ""
+                                }
+                                Text(
+                                    text = permSummary,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                    }
 
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -744,16 +799,45 @@ private fun LanServerControlCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            CommandCopyBox(
-                title = "Router Shell (HTTP wget)",
-                command = httpCmd,
-                onCopy = { onCopyCommand("HTTP wget command", httpCmd) }
-            )
-            CommandCopyBox(
-                title = "Router Shell (BusyBox TFTP)",
-                command = tftpCmd,
-                onCopy = { onCopyCommand("TFTP command", tftpCmd) }
-            )
+            val isApkLoaded = uiState.firmwareInfo?.apkMetadata != null
+            if (isApkLoaded) {
+                val httpPortVal = uiState.httpPortInput.ifBlank { "8080" }
+                val localUrl = "http://127.0.0.1:$httpPortVal/$fileName"
+                val lanUrl = "http://$primaryLanIp:$httpPortVal/$fileName"
+                val context = LocalContext.current
+                CommandCopyBox(
+                    title = "LAN Device Browser URL (Open to Install APK)",
+                    command = lanUrl,
+                    onCopy = { onCopyCommand("APK LAN URL", lanUrl) }
+                )
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(localUrl)))
+                        }
+                    },
+                    enabled = serverState.httpRunning,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("open_apk_browser_button")
+                ) {
+                    Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (serverState.httpRunning) "Open APK URL in Browser" else "Start HTTP Server to Open in Browser")
+                }
+            } else {
+                CommandCopyBox(
+                    title = "Router Shell (HTTP wget)",
+                    command = httpCmd,
+                    onCopy = { onCopyCommand("HTTP wget command", httpCmd) }
+                )
+                CommandCopyBox(
+                    title = "Router Shell (BusyBox TFTP)",
+                    command = tftpCmd,
+                    onCopy = { onCopyCommand("TFTP command", tftpCmd) }
+                )
+            }
         }
     }
 }

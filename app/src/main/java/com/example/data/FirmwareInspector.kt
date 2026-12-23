@@ -1,11 +1,16 @@
 package com.example.data
 
 import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
+import com.example.model.ApkArchiveMetadata
 import com.example.model.FirmwareImageInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.security.MessageDigest
 
 object FirmwareInspector {
@@ -29,59 +34,137 @@ object FirmwareInspector {
                 }
             }
 
+            val isApkFile = displayName.lowercase().endsWith(".apk")
+            val tempApkFile = if (isApkFile) {
+                File.createTempFile("inspect_", ".apk", context.cacheDir)
+            } else {
+                null
+            }
+
             val sha256 = MessageDigest.getInstance("SHA-256")
             val md5 = MessageDigest.getInstance("MD5")
             val headerBytes = ByteArray(4096)
             var headerCaptured = 0
             var actualSize = 0L
 
-            resolver.openInputStream(uri)?.use { input ->
-                val buffer = ByteArray(16 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    if (headerCaptured < headerBytes.size) {
-                        val toCopy = minOf(read, headerBytes.size - headerCaptured)
-                        System.arraycopy(buffer, 0, headerBytes, headerCaptured, toCopy)
-                        headerCaptured += toCopy
+            try {
+                resolver.openInputStream(uri)?.use { input ->
+                    val tempOut = tempApkFile?.outputStream()
+                    try {
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            if (headerCaptured < headerBytes.size) {
+                                val toCopy = minOf(read, headerBytes.size - headerCaptured)
+                                System.arraycopy(buffer, 0, headerBytes, headerCaptured, toCopy)
+                                headerCaptured += toCopy
+                            }
+                            sha256.update(buffer, 0, read)
+                            md5.update(buffer, 0, read)
+                            tempOut?.write(buffer, 0, read)
+                            actualSize += read
+                        }
+                    } finally {
+                        tempOut?.close()
                     }
-                    sha256.update(buffer, 0, read)
-                    md5.update(buffer, 0, read)
-                    actualSize += read
+                } ?: error("Unable to open selected file stream.")
+
+                val finalSize = if (actualSize > 0L) actualSize else maxOf(0L, reportedSize)
+                val previewLen = minOf(64, headerCaptured)
+                val hexPreview = (0 until previewLen).joinToString(" ") { idx ->
+                    "%02X".format(headerBytes[idx])
                 }
-            } ?: error("Unable to open selected file stream.")
-
-            val finalSize = if (actualSize > 0L) actualSize else maxOf(0L, reportedSize)
-            val previewLen = minOf(64, headerCaptured)
-            val hexPreview = (0 until previewLen).joinToString(" ") { idx ->
-                "%02X".format(headerBytes[idx])
-            }
-            val asciiPreview = buildString {
-                for (idx in 0 until previewLen) {
-                    val b = headerBytes[idx].toInt() and 0xFF
-                    append(if (b in 32..126) b.toChar() else '.')
+                val asciiPreview = buildString {
+                    for (idx in 0 until previewLen) {
+                        val b = headerBytes[idx].toInt() and 0xFF
+                        append(if (b in 32..126) b.toChar() else '.')
+                    }
                 }
+
+                val apkMetadata = if (tempApkFile != null) {
+                    parseApkMetadata(context, tempApkFile)
+                } else {
+                    null
+                }
+
+                val headerSlice = headerBytes.copyOf(headerCaptured)
+                val signatures = if (apkMetadata != null) {
+                    listOf("Android APK Package", "Package: ${apkMetadata.packageName}")
+                } else {
+                    detectSignatures(headerSlice)
+                }
+                val formatLabel = if (apkMetadata != null) {
+                    "Android APK (${apkMetadata.versionName})"
+                } else {
+                    determineFormatLabel(headerSlice, signatures)
+                }
+                val warnings = buildWarnings(displayName, finalSize, signatures, apkMetadata != null)
+
+                FirmwareImageInfo(
+                    uriString = uri.toString(),
+                    fileName = displayName,
+                    sizeBytes = finalSize,
+                    sha256 = sha256.digest().joinToString("") { "%02x".format(it) },
+                    md5 = md5.digest().joinToString("") { "%02x".format(it) },
+                    detectedFormat = formatLabel,
+                    magicHexPreview = hexPreview.ifEmpty { "Empty file" },
+                    asciiHeaderPreview = asciiPreview.ifEmpty { "—" },
+                    detectedSignatures = signatures,
+                    isSizeSanityOk = if (apkMetadata != null) finalSize > 0L else finalSize in (1024L * 1024L)..(256L * 1024L * 1024L),
+                    warnings = warnings,
+                    apkMetadata = apkMetadata
+                )
+            } finally {
+                tempApkFile?.delete()
             }
-
-            val headerSlice = headerBytes.copyOf(headerCaptured)
-            val signatures = detectSignatures(headerSlice)
-            val formatLabel = determineFormatLabel(headerSlice, signatures)
-            val warnings = buildWarnings(displayName, finalSize, signatures)
-
-            FirmwareImageInfo(
-                uriString = uri.toString(),
-                fileName = displayName,
-                sizeBytes = finalSize,
-                sha256 = sha256.digest().joinToString("") { "%02x".format(it) },
-                md5 = md5.digest().joinToString("") { "%02x".format(it) },
-                detectedFormat = formatLabel,
-                magicHexPreview = hexPreview.ifEmpty { "Empty file" },
-                asciiHeaderPreview = asciiPreview.ifEmpty { "—" },
-                detectedSignatures = signatures,
-                isSizeSanityOk = finalSize in (1024L * 1024L)..(256L * 1024L * 1024L),
-                warnings = warnings
-            )
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun parseApkMetadata(context: Context, apkFile: File): ApkArchiveMetadata? {
+        val pm = context.packageManager
+        val flags = PackageManager.GET_PERMISSIONS
+        val pkgInfo: PackageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(flags.toLong())
+            )
+        } else {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        } ?: return null
+
+        val appInfo = pkgInfo.applicationInfo?.apply {
+            sourceDir = apkFile.absolutePath
+            publicSourceDir = apkFile.absolutePath
+        }
+        val label = appInfo?.let {
+            runCatching { pm.getApplicationLabel(it).toString() }.getOrNull()
+        } ?: pkgInfo.packageName
+
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo.longVersionCode
+        } else {
+            pkgInfo.versionCode.toLong()
+        }
+
+        val minSdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            appInfo?.minSdkVersion
+        } else {
+            null
+        }
+        val targetSdk = appInfo?.targetSdkVersion ?: 0
+        val permissions = pkgInfo.requestedPermissions?.toList()?.sorted() ?: emptyList()
+
+        return ApkArchiveMetadata(
+            packageName = pkgInfo.packageName,
+            appLabel = label,
+            versionName = pkgInfo.versionName ?: "1.0",
+            versionCode = versionCode,
+            minSdk = minSdk,
+            targetSdk = targetSdk,
+            requestedPermissions = permissions
+        )
     }
 
     private fun detectSignatures(header: ByteArray): List<String> {
@@ -136,10 +219,24 @@ object FirmwareInspector {
         return "Raw Binary / Vendor Packed Image"
     }
 
-    private fun buildWarnings(fileName: String, sizeBytes: Long, signatures: List<String>): List<String> {
+    private fun buildWarnings(
+        fileName: String,
+        sizeBytes: Long,
+        signatures: List<String>,
+        isValidApk: Boolean
+    ): List<String> {
         val warnings = mutableListOf<String>()
-        if (!fileName.lowercase().endsWith(".bin") && !fileName.lowercase().endsWith(".img")) {
-            warnings += "File extension is not .bin or .img. Verify this is an extracted HG6245D firmware image."
+        val lower = fileName.lowercase()
+        if (isValidApk) {
+            warnings += "APK package detected. Serve it over the LAN HTTP Server and open the URL in a target device's browser to download via the OS installer."
+            return warnings
+        }
+        if (lower.endsWith(".apk")) {
+            warnings += "File ends with .apk but could not be parsed as a valid Android package archive."
+            return warnings
+        }
+        if (!lower.endsWith(".bin") && !lower.endsWith(".img")) {
+            warnings += "File extension is not .bin, .img, or .apk. Verify this is an extracted HG6245D firmware image."
         }
         if (signatures.any { it.startsWith("ZIP Archive") }) {
             warnings += "File starts with PK (ZIP). Extract the inner .bin file before serving to the ONT."

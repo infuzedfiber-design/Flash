@@ -136,10 +136,15 @@ class LanFirmwareServer(
                 return
             }
 
+            val contentType = if (activeFirmwareName.lowercase(Locale.US).endsWith(".apk")) {
+                "application/vnd.android.package-archive"
+            } else {
+                "application/octet-stream"
+            }
             val sizeHeader = if (activeFirmwareSize > 0L) "Content-Length: $activeFirmwareSize\r\n" else ""
             val headers = buildString {
                 append("HTTP/1.1 200 OK\r\n")
-                append("Content-Type: application/octet-stream\r\n")
+                append("Content-Type: $contentType\r\n")
                 append("Content-Disposition: attachment; filename=\"$activeFirmwareName\"\r\n")
                 append(sizeHeader)
                 append("Connection: close\r\n\r\n")

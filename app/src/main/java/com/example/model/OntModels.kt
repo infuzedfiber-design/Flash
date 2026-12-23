@@ -6,6 +6,16 @@ enum class AppTab(val route: String) {
     VAULT("vault")
 }
 
+data class ApkArchiveMetadata(
+    val packageName: String,
+    val appLabel: String,
+    val versionName: String,
+    val versionCode: Long,
+    val minSdk: Int?,
+    val targetSdk: Int,
+    val requestedPermissions: List<String>
+)
+
 data class FirmwareImageInfo(
     val uriString: String,
     val fileName: String,
@@ -17,7 +27,8 @@ data class FirmwareImageInfo(
     val asciiHeaderPreview: String,
     val detectedSignatures: List<String>,
     val isSizeSanityOk: Boolean,
-    val warnings: List<String>
+    val warnings: List<String>,
+    val apkMetadata: ApkArchiveMetadata? = null
 )
 
 data class LanAddressInfo(
