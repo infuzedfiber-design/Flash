@@ -1,0 +1,6 @@
+{
+  "name": "ONT Flash",
+  "description": "HG6245D firmware inspection, local TFTP/HTTP firmware server, Telnet/LAN probe console, USB-OTG host inspector, and GPON/LOID backup vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
